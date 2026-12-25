@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cola Aí · Figurinha com som</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 16px/1.5 system-ui, sans-serif; background: #fff6e5; color: #241a35; }
+  main { max-width: 440px; margin: 0 auto; padding: 32px 16px 48px; }
+  h1 { margin: 0; font-size: 2.6rem; letter-spacing: -.03em; color: #6a2cd8; }
+  header p { margin: 4px 0 24px; }
+  .cartao { background: #fff; border: 2px solid #241a35; border-radius: 16px; padding: 20px; box-shadow: 6px 6px 0 #241a35; }
+  label { display: block; font-weight: 600; margin-bottom: 16px; }
+  label small { display: block; font-weight: 400; color: #665c75; }
+  input, textarea { display: block; width: 100%; margin-top: 6px; padding: 10px; font: inherit; font-weight: 400; border: 1px solid #b9b0c7; border-radius: 8px; background: #fff; }
+  textarea { resize: none; font-size: .8rem; word-break: break-all; }
+  #previa { display: block; width: 160px; height: 160px; margin: 0 auto 16px; object-fit: contain; border: 2px dashed #b9b0c7; border-radius: 12px; }
+  button, .botao { display: block; width: 100%; padding: 14px; font: inherit; font-weight: 700; text-align: center; text-decoration: none; color: #fff; background: #6a2cd8; border: 0; border-radius: 10px; cursor: pointer; }
+  button:disabled { opacity: .6; cursor: wait; }
+  .secundario { margin-top: 12px; color: #6a2cd8; background: transparent; }
+  #qr { display: block; width: 220px; margin: 0 auto 16px; }
+  #erro { color: #b00020; font-weight: 600; }
+  footer { margin-top: 28px; font-size: .85rem; color: #665c75; text-align: center; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Cola Aí</h1>
+    <p>Junte uma imagem e um áudio numa figurinha com som. <strong>R$ 2,00 no Pix.</strong></p>
+  </header>
+
+  <div class="cartao">
+    <form id="formulario">
+      <img id="previa" alt="Prévia da imagem" hidden>
+      <label>Imagem
+        <input type="file" id="imagem" accept="image/*" required>
+      </label>
+      <label>Áudio <small>MP3, M4A, OGG ou WAV, até 8 MB. Usamos os primeiros 10 segundos.</small>
+        <input type="file" id="audio" accept="audio/*,.mp3,.m4a,.ogg,.opus,.wav,.aac" required>
+      </label>
+      <label>Seu e-mail <small>Usado para gerar o Pix.</small>
+        <input type="email" id="email" autocomplete="email" required>
+      </label>
+      <button id="enviar">Criar minha figurinha</button>
+    </form>
+
+    <section id="pagamento" hidden>
+      <h2 id="titulo">Pague R$ 2,00 no Pix</h2>
+      <img id="qr" alt="QR Code do Pix">
+      <label>Pix copia e cola
+        <textarea id="codigo" rows="4" readonly></textarea>
+      </label>
+      <button type="button" id="copiar">Copiar código</button>
+      <p id="status" role="status">Aguardando o pagamento…</p>
+      <button type="button" class="secundario" data-recomecar>Cancelar</button>
+    </section>
+
+    <section id="pronto" hidden>
+      <h2>Sua figurinha está pronta</h2>
+      <p>Baixe agora: o arquivo é apagado 1 hora depois do pedido.</p>
+      <a class="botao" id="baixar" download>Baixar figurinha</a>
+      <button type="button" class="secundario" data-recomecar>Fazer outra</button>
+    </section>
+
+    <p id="erro" role="alert"></p>
+  </div>
+
+  <footer>Envie apenas imagens e áudios que você tem autorização para usar.</footer>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const CHAVE = 'colaai-pedido';
+let espera;
+
+function mostrar(tela) {
+  for (const id of ['formulario', 'pagamento', 'pronto']) $(id).hidden = id !== tela;
+  $('erro').textContent = '';
+}
+
+// O servidor só aceita PNG: desenha qualquer imagem num quadrado transparente de 512 px
+async function paraPng(arquivo) {
+  const img = await createImageBitmap(arquivo);
+  const tela = document.createElement('canvas');
+  tela.width = tela.height = 512;
+  const escala = Math.min(512 / img.width, 512 / img.height);
+  const l = img.width * escala, a = img.height * escala;
+  tela.getContext('2d').drawImage(img, (512 - l) / 2, (512 - a) / 2, l, a);
+  return new Promise(ok => tela.toBlob(ok, 'image/png'));
+}
+
+$('imagem').onchange = () => {
+  const arquivo = $('imagem').files[0];
+  $('previa').hidden = !arquivo;
+  if (arquivo) $('previa').src = URL.createObjectURL(arquivo);
+};
+
+$('formulario').onsubmit = async e => {
+  e.preventDefault();
+  $('erro').textContent = '';
+  $('enviar').disabled = true;
+  $('enviar').textContent = 'Criando…';
+  try {
+    const dados = new FormData();
+    dados.append('email', $('email').value);
+    let png;
+    try { png = await paraPng($('imagem').files[0]); }
+    catch { throw new Error('Não consegui abrir essa imagem. Tente uma JPG ou PNG.'); }
+    dados.append('imagem', png, 'imagem.png');
+    dados.append('audio', $('audio').files[0]);
+    const r = await fetch('/api/pedidos', { method: 'POST', body: dados });
+    const pedido = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(pedido.erro || 'Algo deu errado. Tente de novo.');
+    // guarda o pedido caso o celular recarregue a página ao voltar do app do banco
+    localStorage.setItem(CHAVE, JSON.stringify(pedido));
+    pagar(pedido);
+  } catch (erro) {
+    $('erro').textContent = erro instanceof TypeError ? 'Sem conexão. Tente de novo.' : erro.message;
+  } finally {
+    $('enviar').disabled = false;
+    $('enviar').textContent = 'Criar minha figurinha';
+  }
+};
+
+function pagar(pedido) {
+  mostrar('pagamento');
+  $('titulo').textContent = pedido.simulado ? 'Modo de teste' : 'Pague R$ 2,00 no Pix';
+  $('qr').hidden = !pedido.qr;
+  if (pedido.qr) $('qr').src = 'data:image/png;base64,' + pedido.qr;
+  $('codigo').value = pedido.copiaECola;
+  $('copiar').textContent = 'Copiar código';
+  consultar(pedido.id);
+}
+
+async function consultar(id) {
+  clearTimeout(espera);
+  try {
+    const r = await fetch('/api/pedidos/' + id);
+    const dados = await r.json();
+    if (atual()?.id !== id) return;
+    if (r.status === 404) {
+      recomecar();
+      $('erro').textContent = dados.erro;
+      return;
+    }
+    if (dados.pago) {
+      $('baixar').href = `/api/pedidos/${id}/download`;
+      mostrar('pronto');
+      return;
+    }
+  } catch { /* falha passageira: tenta de novo */ }
+  if (atual()?.id === id) espera = setTimeout(consultar, 4000, id);
+}
+
+function atual() {
+  try { return JSON.parse(localStorage.getItem(CHAVE)); } catch { return null; }
+}
+
+function recomecar() {
+  clearTimeout(espera);
+  localStorage.removeItem(CHAVE);
+  $('formulario').reset();
+  $('previa').hidden = true;
+  mostrar('formulario');
+}
+
+document.querySelectorAll('[data-recomecar]').forEach(b => b.onclick = recomecar);
+$('copiar').onclick = async () => {
+  try { await navigator.clipboard.writeText($('codigo').value); $('copiar').textContent = 'Copiado'; }
+  catch { $('codigo').select(); }
+};
+
+if (atual()) pagar(atual());
+</script>
+</body>
+</html>
